@@ -131,7 +131,14 @@ func main() {
 		results[i].MappingProtocol = mappingProtocol
 	}
 
-	printTables(results, finalNAT, CLI.NoIP)
+	portMapped := false
+	if mappingProtocol != "None" && finalNAT != OpenInternet && finalNAT != Blocked {
+		logger.Debugf("Port mapping (%s) detected - upgrading effective NAT from '%s' to No NAT", mappingProtocol, finalNAT)
+		finalNAT = OpenInternet
+		portMapped = true
+	}
+
+	printTables(results, finalNAT, portMapped, mappingProtocol, CLI.NoIP)
 	kctx.Exit(0)
 }
 
@@ -678,7 +685,7 @@ func probePortmapAvailability() string {
 	defer nm.Close()
 
 	pm := portmapper.NewClient(
-		func(format string, args ...interface{}) {
+		func(format string, args ...any) {
 			logger.Debugf(format, args...)
 		},
 		nm, nil, nil,
@@ -739,7 +746,7 @@ func natDetailFor(n string) NatDetail {
 	}
 }
 
-func printTables(results []PerServerResult, finalNAT string, omit bool) {
+func printTables(results []PerServerResult, finalNAT string, portMapped bool, mappingProtocol string, omit bool) {
 	// Define lipgloss styles with colors that work on both dark and light terminals
 	titleStyle := lipgloss.NewStyle().
 		Bold(true).
@@ -821,20 +828,35 @@ func printTables(results []PerServerResult, finalNAT string, omit bool) {
 	// Print NAT Type Detection section
 	fmt.Println(titleStyle.Render("🔍 NAT Type Detection"))
 
-	details := natDetailFor(finalNAT)
+	var details NatDetail
+	var natTypeDisplay string
+	if portMapped {
+		natTypeDisplay = fmt.Sprintf("No NAT (via %s)", mappingProtocol)
+		details = NatDetail{
+			EasyVsHard: "None",
+			Notes:      fmt.Sprintf("Your router supports %s port mapping, allowing applications to create port forwarding rules for direct inbound connectivity without hole-punching.", mappingProtocol),
+		}
+	} else {
+		natTypeDisplay = finalNAT
+		details = natDetailFor(finalNAT)
+	}
 
 	var directConns string
-	switch finalNAT {
-	case OpenInternet:
-		directConns = "All devices"
-	case EndpointIndependentMapping, RestrictedConeNAT, AddressDependentMapping:
-		directConns = "Easy NAT + No NAT devices"
-	case PortRestrictedConeNAT, AddressDependentFiltering, AddressAndPortDependentMapping:
-		directConns = "No NAT devices only"
-	case Blocked:
-		directConns = "None (blocked)"
-	default:
-		directConns = "Unknown"
+	if portMapped {
+		directConns = fmt.Sprintf("All devices (via %s)", mappingProtocol)
+	} else {
+		switch finalNAT {
+		case OpenInternet:
+			directConns = "All devices"
+		case EndpointIndependentMapping, RestrictedConeNAT, AddressDependentMapping:
+			directConns = "Easy NAT + No NAT devices"
+		case PortRestrictedConeNAT, AddressDependentFiltering, AddressAndPortDependentMapping:
+			directConns = "No NAT devices only"
+		case Blocked:
+			directConns = "None (blocked)"
+		default:
+			directConns = "Unknown"
+		}
 	}
 
 	// Style the Easy/Hard indicator
@@ -859,7 +881,7 @@ func printTables(results []PerServerResult, finalNAT string, omit bool) {
 		Width(70)
 
 	natCardContent := fmt.Sprintf("%s %s\n\n%s %s\n\n%s %s\n\n%s\n%s\n\n%s %s",
-		labelStyle.Render("NAT Type:"), valueStyle.Render(finalNAT),
+		labelStyle.Render("NAT Type:"), valueStyle.Render(natTypeDisplay),
 		labelStyle.Render("Difficulty:"), difficultyStyled,
 		labelStyle.Render("Direct Connections:"), valueStyle.Render(directConns),
 		labelStyle.Render("Description:"),
